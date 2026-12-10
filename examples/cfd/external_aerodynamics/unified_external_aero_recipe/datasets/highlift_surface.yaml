@@ -57,6 +57,9 @@ pipeline:
           data: [1.0, 1.0, 0.0]
         validate_args: false
   transforms:
+    # Some stored triangles have exactly zero area, so no normal and no loss
+    # weight. Drop them before anything reads the cells.
+    - _target_: ${dp:DropDegenerateCells}
     - _target_: ${dp:CenterMesh}
       use_area_weighting: false
       store_center_as: center

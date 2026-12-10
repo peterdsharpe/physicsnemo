@@ -177,6 +177,11 @@ flowchart LR
   Note that not all fields are normalized, in fact most are not.  Only fields
   that are particularly far from unit mean or standard deviation are normalized.
 
+- **DropDegenerateCells** — Drops the cells whose length, area or volume
+  is exactly zero or not finite, with their cell data.  The HiLift surface
+  pipeline uses it, since some stored wing triangles have zero area and so
+  no normal.
+
 - **ComputeSurfaceNormals** — Computes per-cell (or per-point) surface
   normals from the mesh connectivity.  Used in surface pipelines to
   provide normal vectors as part of the model's local embedding.

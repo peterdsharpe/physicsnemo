@@ -17,11 +17,19 @@
 """``DropDegenerateCells`` drops the cells whose measure is zero or not finite,
 with their cell data, in any manifold dimension, and keeps everything else."""
 
-import torch
-from domain_transforms import DropDegenerateCells
+from pathlib import Path
 
+import torch
+from datasets import build_dataset, load_dataset_config
+from domain_transforms import DropDegenerateCells
+from omegaconf import OmegaConf
+
+from physicsnemo.datapipes.protocols import DatasetBase
 from physicsnemo.mesh import DomainMesh, Mesh
 from physicsnemo.mesh.calculus.measure import cell_measures, set_cell_measures
+from physicsnemo.mesh.primitives.surfaces import sphere_icosahedral
+
+_RECIPE_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _triangles() -> Mesh:
@@ -98,3 +106,58 @@ def test_on_a_domain_every_boundary_is_cleaned_and_a_point_cloud_kept():
     assert torch.equal(out.interior.points, domain.interior.points)
     assert torch.equal(out.interior.point_data["p"], domain.interior.point_data["p"])
     assert torch.equal(out.global_data["U_inf"], domain.global_data["U_inf"])
+
+
+def test_highlift_surface_samples_hold_no_zero_area_triangle(tmp_path):
+    """Through highlift_surface.yaml's reader, augmentations and transforms, a
+    wing with zero-area triangles reaches the model without them: every
+    vehicle cell has a unit normal and a positive measure, and the targets at
+    the cell centroids drop with their cells."""
+    sphere = sphere_icosahedral.load(subdivisions=2)
+    cells = sphere.cells.clone()
+    cells[:3, 1] = cells[:3, 0]  # three triangles with a repeated vertex
+    n = sphere.n_cells
+    g = torch.Generator().manual_seed(0)
+    wing = Mesh(
+        points=sphere.points * 10.0,
+        cells=cells,
+        cell_data={
+            "PROJ(AVG(P))": torch.randn(n, generator=g),
+            "PROJ(AVG(T))": torch.rand(n, generator=g) + 518.0,
+            "PROJ(AVG(RHO))": torch.rand(n, generator=g) + 1.0,
+            "PROJ(AVG(U))": torch.randn(n, 3, generator=g),
+            "AVG(TAU_WALL)": torch.randn(n, 3, generator=g),
+        },
+    )
+    case = DomainMesh(
+        interior=Mesh(points=torch.zeros(0, 3)),
+        boundaries={"vehicle": wing},
+        global_data={
+            "U_inf": torch.tensor([200.0, 0.0, 10.0]),
+            "p_inf": torch.tensor(0.0),
+            "rho_inf": torch.tensor(1.0),
+            "T_inf": torch.tensor(518.0),
+            "L_ref": torch.tensor(10.0),
+        },
+    )
+    case.save(tmp_path / "geo_LHC001" / "case.pdmsh")
+    cfg = OmegaConf.merge(
+        load_dataset_config(_RECIPE_ROOT / "datasets" / "highlift_surface.yaml"),
+        {
+            "dataset_paths": {"highlift_aero_ml": str(tmp_path)},
+            "sampling_resolution": n,
+        },
+    )
+    dataset = build_dataset(cfg, augment=True, device=None, num_workers=1)
+    try:
+        dataset.set_generator(torch.Generator().manual_seed(0))
+        domain, _ = dataset[0]
+    finally:
+        DatasetBase.close(dataset)
+    vehicle = domain.boundaries["vehicle"]
+    assert vehicle.n_cells == domain.interior.n_points == n - 3
+    assert bool((cell_measures(vehicle) > 0).all())
+    torch.testing.assert_close(
+        vehicle.cell_data["normals"].norm(dim=-1), torch.ones(n - 3)
+    )
+    assert domain.interior.point_data["pressure"].shape == (n - 3,)

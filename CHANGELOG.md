@@ -163,6 +163,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unified external aero recipe: a NaN in any surface cell now gives that
   sample NaN force coefficients, where it used to skip the cell. The force
   summary leaves such samples out, as the field metrics do, and counts them.
+- Unified external aero recipe: HiLift surface samples drop the wing's
+  zero-area triangles, through the new `DropDegenerateCells` transform. Those
+  cells had zero normals and no loss weight, yet models read them as inputs.
 
 ### Deprecated
 
