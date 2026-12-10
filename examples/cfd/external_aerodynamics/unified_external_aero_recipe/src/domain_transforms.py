@@ -15,10 +15,13 @@
 # limitations under the License.
 
 """
-Boundaries of the flow domain that a case file does not store.
+Boundaries of the flow domain that a case file does not store, and cleanup of
+the stored ones.
 
 - :class:`AddBoxBoundaries`: the faces of a box-shaped domain (SHIFT-SUV's
   CFD box), built from constants.
+- :class:`DropDegenerateCells`: drops the cells whose measure is zero or not
+  finite.
 
 Recipe-local module registered into the global datapipe component registry
 so the classes can be referenced via ``${dp:...}`` short names in Hydra
@@ -35,6 +38,7 @@ import torch
 from physicsnemo.datapipes.registry import register
 from physicsnemo.datapipes.transforms.mesh.base import MeshTransform
 from physicsnemo.mesh import DomainMesh, Mesh
+from physicsnemo.mesh.calculus.measure import cell_measures
 from physicsnemo.mesh.primitives.planar import structured_grid
 
 _BOX_FACES = ("x_min", "x_max", "y_min", "y_max", "z_min", "z_max")
@@ -182,3 +186,31 @@ class AddBoxBoundaries(MeshTransform):
             f"bounds={self.bounds.tolist()}, faces={self.faces}, "
             f"n_per_side={self.n_per_side}"
         )
+
+
+@register()
+class DropDegenerateCells(MeshTransform):
+    r"""Drop the cells whose measure is zero or not finite, with their cell data.
+
+    A cell's measure is its length, area or volume in any manifold dimension,
+    or its stored effective measure when it has one (see
+    :func:`~physicsnemo.mesh.calculus.measure.cell_measures`). A cell of zero
+    measure has no normal (``ComputeSurfaceNormals`` gives it a zero vector)
+    and no weight in measure-weighted losses and metrics, yet a model still
+    reads it as an input. The test is exact, with no tolerance, so it does
+    not depend on the mesh's units. The points and ``point_data`` are kept,
+    and a mesh without such cells is returned as it is. On a
+    :class:`~physicsnemo.mesh.DomainMesh` it applies to the interior and
+    every boundary.
+
+    It synchronizes with the host once per mesh that has cells, for the
+    number of kept cells.
+    """
+
+    def __call__(self, mesh: Mesh) -> Mesh:
+        """The mesh without its zero-measure and non-finite-measure cells."""
+        if mesh.n_cells == 0:
+            return mesh
+        measure = cell_measures(mesh)
+        kept = torch.nonzero(torch.isfinite(measure) & (measure != 0)).squeeze(-1)
+        return mesh if len(kept) == mesh.n_cells else mesh.slice_cells(kept)
